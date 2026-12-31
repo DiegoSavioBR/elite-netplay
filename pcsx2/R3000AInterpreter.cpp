@@ -1,0 +1,451 @@
+// SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
+// SPDX-License-Identifier: GPL-3.0+
+
+#include "R3000A.h"
+#include "Common.h"
+#include "Config.h"
+#include "VMManager.h"
+
+#include "R5900OpcodeTables.h"
+#include "DebugTools/Breakpoints.h"
+#include "IopBios.h"
+#include "IopHw.h"
+
+#ifdef ARCH_WASM
+#include "wasm/CodeWrites.h"
+#include "wasm/IopJit.h"
+#endif
+
+using namespace R3000A;
+
+// Used to flag delay slot instructions when throwig exceptions.
+bool iopIsDelaySlot = false;
+
+static bool branch2 = 0;
+static u32 branchPC;
+
+static void doBranch(s32 tar);	// forward declared prototype
+
+/*********************************************************
+* Register branch logic                                  *
+* Format:  OP rs, offset                                 *
+*********************************************************/
+
+void psxBGEZ()         // Branch if Rs >= 0
+{
+	if (_i32(_rRs_) >= 0) doBranch(_BranchTarget_);
+}
+
+void psxBGEZAL()   // Branch if Rs >= 0 and link
+{
+	_SetLink(31);
+	if (_i32(_rRs_) >= 0)
+	{
+		doBranch(_BranchTarget_);
+	}
+}
+
+void psxBGTZ()          // Branch if Rs >  0
+{
+	if (_i32(_rRs_) > 0) doBranch(_BranchTarget_);
+}
+
+void psxBLEZ()         // Branch if Rs <= 0
+{
+	if (_i32(_rRs_) <= 0) doBranch(_BranchTarget_);
+}
+void psxBLTZ()          // Branch if Rs <  0
+{
+	if (_i32(_rRs_) < 0) doBranch(_BranchTarget_);
+}
+
+void psxBLTZAL()    // Branch if Rs <  0 and link
+{
+	_SetLink(31);
+	if (_i32(_rRs_) < 0)
+		{
+			doBranch(_BranchTarget_);
+		}
+}
+
+/*********************************************************
+* Register branch logic                                  *
+* Format:  OP rs, rt, offset                             *
+*********************************************************/
+
+void psxBEQ()   // Branch if Rs == Rt
+{
+	if (_i32(_rRs_) == _i32(_rRt_)) doBranch(_BranchTarget_);
+}
+
+void psxBNE()   // Branch if Rs != Rt
+{
+	if (_i32(_rRs_) != _i32(_rRt_)) doBranch(_BranchTarget_);
+}
+
+/*********************************************************
+* Jump to target                                         *
+* Format:  OP target                                     *
+*********************************************************/
+void psxJ()
+{
+	// check for iop module import table magic
+	u32 delayslot = iopMemRead32(psxRegs.pc);
+	if (delayslot >> 16 == 0x2400 && irxImportExec(irxImportTableAddr(psxRegs.pc), delayslot & 0xffff))
+		return;
+
+	doBranch(_JumpTarget_);
+}
+
+void psxJAL()
+{
+	_SetLink(31);
+	doBranch(_JumpTarget_);
+}
+
+/*********************************************************
+* Register jump                                          *
+* Format:  OP rs, rd                                     *
+*********************************************************/
+void psxJR()
+{
+	doBranch(_u32(_rRs_));
+}
+
+void psxJALR()
+{
+	if (_Rd_)
+	{
+		_SetLink(_Rd_);
+	}
+	doBranch(_u32(_rRs_));
+}
+
+void psxBreakpoint(bool memcheck)
+{
+	u32 pc = psxRegs.pc;
+	if (CBreakPoints::CheckSkipFirst(BREAKPOINT_IOP, pc) != 0)
+	{
+		CBreakPoints::ClearSkipFirst(BREAKPOINT_IOP);
+		return;
+	}
+
+	if (!memcheck)
+	{
+		auto cond = CBreakPoints::GetBreakPointCondition(BREAKPOINT_IOP, pc);
+		if (cond && !cond->Evaluate())
+			return;
+
+		if (!CBreakPoints::HandleBreakpointHit(BREAKPOINT_IOP, pc))
+			return;
+	}
+
+	CBreakPoints::SetBreakpointTriggered(true, BREAKPOINT_IOP);
+	VMManager::SetPaused(true);
+	Cpu->ExitExecution();
+}
+
+void psxMemcheck(u32 op, u32 bits, bool store)
+{
+	// compute accessed address
+	u32 start = psxRegs.GPR.r[(op >> 21) & 0x1F];
+	if ((s16)op != 0)
+		start += (s16)op;
+
+	u32 end = start + bits / 8;
+
+	const auto checks = CBreakPoints::GetMemChecks(BREAKPOINT_IOP);
+	for (size_t i = 0; i < checks.size(); i++)
+	{
+		const auto& check = checks[i];
+
+		if (check.result == 0)
+			continue;
+		if ((check.memCond & MEMCHECK_WRITE) == 0 && store)
+			continue;
+		if ((check.memCond & MEMCHECK_READ) == 0 && !store)
+			continue;
+
+		if (check.hasCond)
+		{
+			if (!check.cond.Evaluate())
+				continue;
+		}
+
+		if (start < check.end && check.start < end)
+			psxBreakpoint(true);
+	}
+}
+
+void psxCheckMemcheck()
+{
+	u32 pc = psxRegs.pc;
+	int needed = psxIsMemcheckNeeded(pc);
+	if (needed == 0)
+		return;
+
+	u32 op = iopMemRead32(needed == 2 ? pc + 4 : pc);
+	// Yeah, we use the R5900 opcode table for the R3000
+	const R5900::OPCODE& opcode = R5900::GetInstruction(op);
+
+	bool store = (opcode.flags & IS_STORE) != 0;
+	switch (opcode.flags & MEMTYPE_MASK)
+	{
+	case MEMTYPE_BYTE:
+		psxMemcheck(op, 8, store);
+		break;
+	case MEMTYPE_HALF:
+		psxMemcheck(op, 16, store);
+		break;
+	case MEMTYPE_WORD:
+		psxMemcheck(op, 32, store);
+		break;
+	case MEMTYPE_DWORD:
+		psxMemcheck(op, 64, store);
+		break;
+	}
+}
+
+///////////////////////////////////////////
+// These macros are used to assemble the repassembler functions
+
+static __fi void execI()
+{
+	// This function is called for every instruction.
+	// Enabling the define below will probably, no, will cause the interpretor to be slower.
+//#define EXTRA_DEBUG
+#if defined(EXTRA_DEBUG) || defined(PCSX2_DEVBUILD)
+	if (psxIsBreakpointNeeded(psxRegs.pc))
+		psxBreakpoint(false);
+
+	psxCheckMemcheck();
+	
+	CBreakPoints::CommitClearSkipFirst(BREAKPOINT_IOP);
+#endif
+
+	// Inject IRX hack
+	if (psxRegs.pc == 0x1630 && EmuConfig.CurrentIRX.length() > 3) {
+		if (iopMemRead32(0x20018) == 0x1F) {
+			// FIXME do I need to increase the module count (0x1F -> 0x20)
+			iopMemWrite32(0x20094, 0xbffc0000);
+		}
+	}
+
+	psxRegs.code = iopMemRead32(psxRegs.pc);
+
+		PSXCPU_LOG("%s", disR3000AF(psxRegs.code, psxRegs.pc));
+
+	psxRegs.pc+= 4;
+	psxRegs.cycle++;
+
+	psxBSC[psxRegs.code >> 26]();
+}
+
+#ifdef ARCH_WASM
+// WebAssembly only: browsers cannot run PCSX2's recompilers, so there the interpreter skips idle
+// loops the way the IOP recompiler already does. The desktop interpreter keeps running them, as
+// PCSX2's accuracy reference.
+
+// True when the branch that just ran (its delay slot too) loops back to tar over nops only.
+static __fi bool psxIsIdleLoop(u32 tar)
+{
+	const u32 branch_pc = psxRegs.pc - 8;
+	if (tar > branch_pc)
+		return false;
+
+	for (u32 pc = tar; pc < branch_pc; pc += 4)
+	{
+		if (iopMemRead32(pc) != 0)
+			return false;
+	}
+
+	return true;
+}
+#endif
+
+// doBranch() is split around its delay slot so that the IOP JIT (pcsx2/wasm/IopJit.cpp) runs the same code.
+static __fi void doBranchStart(s32 tar)
+{
+	if (tar == 0x0)
+		DevCon.Warning("[R3000 Interpreter] Warning: Branch to 0x0!");
+
+	// When upgrading the IOP, there are two resets, the second of which is a 'fake' reset
+	// This second 'reset' involves UDNL calling SYSMEM and LOADCORE directly, resetting LOADCORE's modules
+	// This detects when SYSMEM is called and clears the modules then
+	if(tar == 0x890)
+	{
+		DevCon.WriteLn(Color_Gray, "R3000 Debugger: Branch to 0x890 (SYSMEM). Clearing modules.");
+		R3000SymbolGuardian.ClearIrxModules();
+	}
+
+	// Override the memory size argument to IOPBOOT
+	if(static_cast<u32>(tar) == 0xbfc4a000) {
+		psxRegs.GPR.n.a0 = Ps2MemSize::ExposedIopRam >> 20;
+	}
+
+	branch2 = iopIsDelaySlot = true;
+	branchPC = tar;
+}
+
+static __fi void doBranchEnd(u32 tar)
+{
+	iopIsDelaySlot = false;
+#ifdef ARCH_WASM
+	// Idle loop: a branch back over nothing but nops, with a nop in its delay slot, waits for an interrupt.
+	// Skip to the next IOP event or to the end of the timeslice, like the IOP recompiler's wait loop
+	// (s_nBlockFF in iPsxBranchTest). intExecuteBlock() charges the skipped cycles to the timeslice.
+	// Checked on the BIOS only, needs proper testing with games.
+	if (EmuConfig.Speedhacks.WaitLoop && psxRegs.code == 0 && psxRegs.iopCycleEE > 0 && psxIsIdleLoop(tar))
+	{
+		u64 target = psxRegs.cycle + ((static_cast<u32>(psxRegs.iopCycleEE) + 7) >> 3);
+		if (static_cast<s64>(target - psxRegs.iopNextEventCycle) > 0)
+			target = psxRegs.iopNextEventCycle;
+		if (static_cast<s64>(target - psxRegs.cycle) > 0)
+			psxRegs.cycle = target;
+	}
+#endif
+	psxRegs.pc = branchPC;
+
+	iopEventTest();
+}
+
+static void doBranch(s32 tar) {
+	doBranchStart(tar);
+	execI();
+	PSXCPU_LOG( "\n" );
+	doBranchEnd(tar);
+}
+
+#ifdef ARCH_WASM
+// Entry points for the IOP JIT (pcsx2/wasm/IopJit.cpp).
+
+// A taken branch: doBranch() before its delay slot.
+void psxJitBranchStart(u32 tar)
+{
+	doBranchStart(tar);
+}
+
+// After the delay slot, with psxRegs.pc and psxRegs.code as execI() leaves them.
+void psxJitBranchEnd(u32 tar)
+{
+	doBranchEnd(tar);
+}
+
+// True once a taken branch ended the run of instructions intExecuteBlock() is in.
+bool psxJitBranched()
+{
+	return branch2;
+}
+
+bool* psxJitBranchFlag()
+{
+	return &branch2;
+}
+
+// For the JIT's inline copy of doBranchStart() with a known target.
+u32* psxJitBranchPC()
+{
+	return &branchPC;
+}
+
+// One instruction of that run, as intExecuteBlock() runs it; true when the run ends.
+bool psxJitExecOne(u64 last_cycle)
+{
+	execI();
+	if (branch2)
+		return true;
+	if ((psxRegs.cycle - last_cycle) >= 0x10000)
+	{
+		iopEventTest();
+		return true;
+	}
+	return false;
+}
+#endif
+
+static void intReserve() {
+}
+
+static void intAlloc() {
+}
+
+static void intReset() {
+	intAlloc();
+#ifdef ARCH_WASM
+	IopJit::RequestFlush();
+#endif
+}
+
+static s32 intExecuteBlock( s32 eeCycles )
+{
+	psxRegs.iopBreak = 0;
+	psxRegs.iopCycleEE = eeCycles;
+	u64 lastIOPCycle = 0;
+
+	while (psxRegs.iopCycleEE > 0)
+	{
+		lastIOPCycle = psxRegs.cycle;
+		if ((psxHu32(HW_ICFG) & 8) && ((psxRegs.pc & 0x1fffffffU) == 0xa0 || (psxRegs.pc & 0x1fffffffU) == 0xb0 || (psxRegs.pc & 0x1fffffffU) == 0xc0))
+			psxBiosCall();
+
+		branch2 = 0;
+#ifdef ARCH_WASM
+		if (IopJit::g_mode)
+			IopJit::Run(lastIOPCycle);
+		else
+#endif
+		while (!branch2)
+		{
+			execI();
+#ifdef ARCH_WASM
+			// This loop only ends at a branch, so a guest that never branches (a blank BIOS image runs
+			// NOPs through the whole address space) would never return to the EE, which could then never
+			// reach a vsync or stop. Real code never runs this long without a branch. See also
+			// intTestEventsInStraightLineCode() in the EE interpreter.
+			if (!branch2 && (psxRegs.cycle - lastIOPCycle) >= 0x10000)
+			{
+				iopEventTest();
+				break;
+			}
+#endif
+		}
+
+		
+		if ((psxHu32(HW_ICFG) & (1 << 3)))
+		{
+			// F = gcd(PS2CLK, PSXCLK) = 230400
+			const u32 cnum = 1280; // PS2CLK / F
+			const u32 cdenom = 147; // PSXCLK / F
+
+			//One of the Iop to EE delta clocks to be set in PS1 mode.
+			const u32 t = ((cnum * (psxRegs.cycle - lastIOPCycle)) + psxRegs.iopCycleEECarry);
+			psxRegs.iopCycleEE -= t / cdenom;
+			psxRegs.iopCycleEECarry = t % cdenom;
+		}
+		else
+		{ 
+			//default ps2 mode value
+			psxRegs.iopCycleEE -= (psxRegs.cycle - lastIOPCycle) * 8;
+		}
+	}
+
+	return psxRegs.iopBreak + psxRegs.iopCycleEE;
+}
+
+static void intClear(u32 Addr, u32 Size) {
+#ifdef ARCH_WASM
+	// Writes to IOP RAM by DMA and the HLE BIOS (Size in words), for the JITs' write tracking.
+	CodeWrites::Note(iopPhysMem(Addr), Size * 4);
+#endif
+}
+
+static void intShutdown() {
+}
+
+R3000Acpu psxInt = {
+	intReserve,
+	intReset,
+	intExecuteBlock,
+	intClear,
+	intShutdown
+};

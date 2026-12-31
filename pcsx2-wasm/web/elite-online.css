@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.elite-panel {max-width: 72rem;margin: .5rem auto 1rem;padding: .9rem 1.1rem;background:#1a1917;border:1px solid #5c513a;border-radius:8px;color:#f4efe5;font-size:.95rem}
+.elite-panel[hidden]{display:none!important}
+.elite-panel h2{font-size:1.13rem;margin:0 0 .6rem;color:#f8cf75}
+.elite-panel label{display:flex;flex-direction:column;gap:.25rem;min-width:10rem;flex:1}
+.elite-panel input{background:#111;color:#fff;border:1px solid #68645d;border-radius:5px;padding:.45rem;width:100%;font:inherit}
+.elite-panel .elite-row{display:flex;gap:.55rem;align-items:end;flex-wrap:wrap;margin:.65rem 0}
+.elite-panel button{color:#f4efe5;background:#2d2923;border:1px solid #777166;border-radius:5px;padding:.45rem .7rem;cursor:pointer;font:inherit}
+.elite-panel button:disabled{opacity:.45;cursor:default}
+.elite-panel button:not(:disabled):hover{border-color:#f8cf75}
+.elite-panel button:focus-visible,.elite-panel input:focus-visible{outline:2px solid #f8cf75;outline-offset:2px}
+.elite-panel .elite-stats{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;font-size:.86rem;color:#c8c1b6}
+.elite-panel strong{color:#fff;font-variant-numeric:tabular-nums}
+.elite-panel p{margin:.5rem 0;color:#c8c1b6}
+.elite-nav{color:#f8cf75;text-decoration:underline;font-weight:600;margin-left:auto;padding:.4rem .65rem}
