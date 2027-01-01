@@ -272,6 +272,8 @@ static constexpr u32 NUM_PAD_PORTS = 2;
 static_assert(NUM_PAD_INPUTS == NetplayQueue::Inputs && NUM_PAD_PORTS == NetplayQueue::Ports);
 static NetplayQueue s_netplay_queue;
 static std::atomic<bool> s_netplay_enabled{false};
+// Set once, before boot, by the room's negotiated mode.
+static std::atomic<bool> s_netplay_parallel_vu{false};
 static std::array<u8, NetplayQueue::Inputs * NetplayQueue::Ports> s_netplay_staging{};
 static std::atomic<u32> s_netplay_waiting{0};
 static std::atomic<u32> s_netplay_checkpoint{0};
@@ -2143,7 +2145,9 @@ static void RunVM(const std::string& bios_name)
 {
 	DiscardKeyEvents();
 	const bool online = s_netplay_enabled.load(std::memory_order_acquire);
-	VU1JitHooks::mtvu_sync = online;
+	// Strict mode forces repeatable timing. The experimental parallel mode
+	// preserves normal MTVU scheduling; peers may diverge despite matching inputs.
+	VU1JitHooks::mtvu_sync = online && !s_netplay_parallel_vu.load(std::memory_order_acquire);
 	if (online)
 	{
 		// Both peers cold-boot with identical files and a deterministic RTC.
@@ -2415,13 +2419,16 @@ EMSCRIPTEN_KEEPALIVE void pcsx2web_key(int key_code, int pressed)
 
 /// Pad input name (as in the Keys drawer: "Cross", "L2", "LUp", ...) to its number, -1 if unknown.
 // Experimental 1v1 online interface. Enable only before the first boot (reload for a new session).
-EMSCRIPTEN_KEEPALIVE int pcsx2web_netplay_enable()
+EMSCRIPTEN_KEEPALIVE int pcsx2web_netplay_enable_mode(int parallel_vu)
 {
-	if (s_state.load(std::memory_order_acquire) != WEB_STATE_WAITING)
+	if ((parallel_vu != 0 && parallel_vu != 1) ||
+		s_state.load(std::memory_order_acquire) != WEB_STATE_WAITING ||
+		s_netplay_enabled.load(std::memory_order_acquire))
 		return 0;
 	s_netplay_queue.Reset();
 	s_netplay_waiting.store(0, std::memory_order_relaxed);
 	s_netplay_checkpoint.store(0, std::memory_order_relaxed);
+	s_netplay_parallel_vu.store(parallel_vu != 0, std::memory_order_release);
 	s_netplay_enabled.store(true, std::memory_order_release);
 	return 1;
 }

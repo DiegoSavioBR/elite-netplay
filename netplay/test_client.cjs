@@ -11,25 +11,40 @@ const port=18765;
 const server=spawn(process.env.PYTHON || 'python3',[path.join(__dirname,'server.py'),'--port',String(port)],{stdio:'ignore'});
 const timers=new Set();
 const interval=(fn,ms)=>{const t=setInterval(fn,ms);timers.add(t);return t};
-function peer(){
+function peer(latency=0, intervalMs=16){
   const elements = new Map();
   const get = id => {
-    if(!elements.has(id)) elements.set(id,{textContent:'',value:'',disabled:false,hidden:true});
+    if(!elements.has(id)) elements.set(id,{textContent:'',value:'',disabled:false,hidden:true,insertAdjacentHTML(){}});
     return elements.get(id);
   };
   const window={};
-  let active=false,queue=[],count=0;
+  let active=false,queue=[],count=0,mode=null;
   const core={
-    files:()=>({disc:new File([new Uint8Array([1,2,3,4])],'test.dat'),bios:new Uint8Array([5,6,7,8]),build:'elite-v01-f68725cc-dev'}),
-    matches:()=>true,unlock:()=>{},enable:()=>true,boot:()=>{active=true},stop:()=>{active=false},
+    files:()=>({disc:new File([new Uint8Array([1,2,3,4])],'test.dat'),bios:new Uint8Array([5,6,7,8]),build:'elite-v03-f68725cc-dev'}),
+    matches:()=>true,unlock:()=>{},enable:m=>{mode=m;return true},boot:()=>{active=true},stop:()=>{active=false},
     state:()=>active?2:0,consumed:()=>count,waiting:()=>queue.length===0,checkpoint:()=>({f:0,h:0}),
     push:(f,v)=>{queue.push({f,v});return true},sample:()=>Array(25).fill(0),
     selectBios:()=>{},selectDisc:()=>{},fileStatus:()=>'Arquivos simulados'
   };
-  vm.runInNewContext(source,{window,document:{getElementById:get},location:{search:'?online=1',protocol:'http:',host:'127.0.0.1:'+port,pathname:'/',reload(){}},URL,URLSearchParams,crypto,WebSocket,File,performance,navigator:{clipboard:{writeText:async()=>{}}},setInterval:interval,clearInterval,Uint8Array,console});
+  // Add symmetric one-way message latency to simulate a remote participant.
+  class DelayedSocket {
+    static OPEN=WebSocket.OPEN;
+    constructor(url) {
+      this.ws=new WebSocket(url);
+      this.ws.onopen=()=>this.onopen?.();
+      this.ws.onmessage=e=>setTimeout(()=>{if(this.ws.readyState===WebSocket.OPEN)this.onmessage?.(e)},latency);
+      this.ws.onclose=()=>this.onclose?.();
+      this.ws.onerror=()=>this.onerror?.();
+    }
+    get readyState(){return this.ws.readyState}
+    get bufferedAmount(){return this.ws.bufferedAmount}
+    send(m){setTimeout(()=>{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(m)},latency)}
+    close(){this.ws.close()}
+  }
+  vm.runInNewContext(source,{window,document:{getElementById:get},location:{search:'?online=1',protocol:'http:',host:'127.0.0.1:'+port,pathname:'/',reload(){}},URL,URLSearchParams,crypto,WebSocket:latency?DelayedSocket:WebSocket,File,performance,navigator:{clipboard:{writeText:async()=>{}}},setInterval:interval,clearInterval,Uint8Array,console});
   window.EliteOnline.bind(core);
-  interval(()=>{if(active&&queue.length){queue.shift();count++}},16);
-  return {get,count:()=>count};
+  interval(()=>{if(active&&queue.length){queue.shift();count++}},intervalMs);
+  return {get,count:()=>count,mode:()=>mode};
 }
 async function until(fn,ms=5000){const end=Date.now()+ms;while(Date.now()<end){if(fn())return;await sleep(20)}throw Error('Timeout');}
 (async()=>{
@@ -47,8 +62,34 @@ async function until(fn,ms=5000){const end=Date.now()+ms;while(Date.now()<end){i
     await b.get('elite-ready').onclick();
     await until(()=>a.count()>25&&b.count()>25);
     assert.ok(Math.abs(a.count()-b.count())<=10);
+    assert.equal(a.mode(),"fast");assert.equal(b.mode(),"fast");
     a.get('elite-leave').onclick();
     await until(()=>b.get('elite-status').textContent.includes('Recarregue'));
     console.log('Client/relay test OK:',a.count(),b.count());
+    async function benchmark(lead){
+      let x=peer(),y=peer(60);
+      x.get('elite-lead-choice').value=String(lead);
+      x.get('elite-mode-choice').value='strict';
+      x.get('elite-create').onclick();
+      await until(()=>x.get('elite-code').textContent.length===6);
+      y.get('elite-invite').value=x.get('elite-code').textContent;
+      y.get('elite-join').onclick();
+      await until(()=>y.get('elite-port').textContent==='Controle 2');
+      await x.get('elite-ready').onclick(); await y.get('elite-ready').onclick();
+      await until(()=>x.count()>5&&y.count()>5);
+      const baseline=y.count();
+      await sleep(2500);
+      const advanced=y.count()-baseline;
+      assert.equal(x.get('elite-delay').textContent,lead+' quadros');
+      assert.equal(x.mode(),'strict');assert.equal(y.mode(),'strict');
+      assert.ok(Math.abs(x.count()-y.count())<=lead+4);
+      assert.match(x.get('elite-diag-2').textContent,/Ping .* ms/);
+      console.log('Simulated 120 ms RTT, buffer',lead,'advanced',advanced,'frames in 2.5s:',x.get('elite-diag-2').textContent);
+      x.get('elite-leave').onclick();
+      await until(()=>y.get('elite-status').textContent.includes('Recarregue'));
+      return advanced;
+    }
+    let small=await benchmark(4),large=await benchmark(16);
+    assert.ok(large>small*1.2,'Larger input lead should allow more frames when RTT exceeds the buffer');
   } finally {for(const t of timers)clearInterval(t);server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1});

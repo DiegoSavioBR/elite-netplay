@@ -473,3 +473,19 @@ paired controller samples at the CPU thread's input poll. It keeps the offline
 path unchanged. There are no emulator FPS measurements yet; the deterministic
 mode may cost performance. Native queue and network protocol tests do not
 measure PS2 performance or prove determinism.
+
+### Elite Netplay V0.3: parallel MTVU experiment
+
+In a user's V0.2 online test, P2 reported 0% sampled input wait with
+7–8 frames queued and only 41–50 emulated frames/s, while both participants
+had reported normal offline speed. This suggests core performance may be
+limiting the session, although the diagnostics alone do not prove the cause.
+The online strict mode forces WaitVU() in Get_MTVUChanges(), removing much
+of the usual asynchronous overlap. V0.3 adds a room-negotiated experimental
+parallel mode that leaves normal MTVU scheduling enabled. Strict mode is
+still available; the RTC, fixed input ordering, and sampled memory mismatch
+check are unchanged. The parallel variant may desynchronize; a sampled
+mismatch ends the session, but absence of detected mismatch does not prove
+determinism. No performance numbers for the new core are available yet.
+Relay tests and simulated clients pass; compiling and real PS2 gameplay
+remain necessary.

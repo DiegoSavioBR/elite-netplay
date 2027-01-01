@@ -138,7 +138,7 @@ jobs:
       - name: Upload compiled emulator
         uses: actions/upload-artifact@v4
         with:
-          name: Elite-Netplay-V0.1-Web
+          name: Elite-Netplay-V0.3-Web
           path: _site/
           include-hidden-files: true
           if-no-files-found: error

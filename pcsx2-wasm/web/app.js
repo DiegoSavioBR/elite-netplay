@@ -11388,9 +11388,9 @@
 					throw new Error('Carregue a BIOS e o disco local e aguarde o emulador terminar de carregar.');
 				if (cards.slots.some(Boolean)) throw new Error('Remova os dois memory cards virtuais antes de ficar pronto.');
 				const M = window.Module;
-				if (!M._pcsx2web_netplay_enable) throw new Error('Este emulador precisa ser recompilado com o Netplay.');
+				if (typeof M._pcsx2web_netplay_enable_mode !== "function") throw new Error('Este emulador precisa ser recompilado com o Netplay.');
 				const bios = M.FS.readFile(BIOS_DIR + '/' + page.bios.name);
-				return { disc: disc.current.file, bios, biosName: page.bios.name, build: 'elite-v01-f68725cc-' + (BUILD_ID || 'dev') };
+				return { disc: disc.current.file, bios, biosName: page.bios.name, build: 'elite-v03-f68725cc-' + (BUILD_ID || 'dev') };
 			},
 			matches: f => canBoot() && page.vmState === STATE.WAITING && disc.current?.file === f.disc &&
 				page.bios?.name === f.biosName && !cards.slots.some(Boolean),
@@ -11398,7 +11398,7 @@
 			selectDisc: f => acceptDiscFile(f, null),
 			fileStatus: () => page.error || (page.bios ? 'BIOS OK' : 'Sem BIOS') + ' · ' + (disc.current?.opened ? 'Disco OK' : 'Sem disco') + ' · ' + (page.phase === 'ready' ? 'Emulador OK' : 'Carregando'),
 			unlock: () => audioUnlock(),
-			enable: () => window.Module._pcsx2web_netplay_enable() === 1,
+			enable: mode => window.Module._pcsx2web_netplay_enable_mode(mode === 'fast' ? 1 : 0) === 1,
 			boot: () => { page.autoBoot = false; startVm(); },
 			stop: () => api?.stop(),
 			state: () => api?.state() ?? 0,

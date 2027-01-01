@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import mimetypes
+import math
 import re
 import secrets
 import string
@@ -11,24 +12,30 @@ import time
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
-PROTOCOL = 1
-LEAD = 6
+PROTOCOL = 3
+LEAD = 10  # conservative default if no measured RTT
+MIN_LEAD = 2
+MAX_LEAD = 24
 PAD = 25
 MAX_AHEAD = 32
 MAX_ROOMS = 50
 HEX = re.compile(r"^[0-9a-f]{64}$")
 CODE = re.compile(r"^[A-Z0-9]{6}$")
-BUILD = "elite-v01-f68725cc-dev"
-BUILD_PATTERN = re.compile(r"^elite-v01-f68725cc-(dev|[0-9a-f]{12})$")
+BUILD = "elite-v03-f68725cc-dev"
+BUILD_PATTERN = re.compile(r"^elite-v03-f68725cc-(dev|[0-9a-f]{12})$")
 rooms = {}
 clients = set()
 
 
 class Room:
-    def __init__(self, code):
+    def __init__(self, code, requested_lead=0, mode="strict"):
         self.code = code
         self.peers = []
         self.ready = {}
+        self.requested_lead = requested_lead
+        self.mode = mode
+        self.lead = None
+        self.diag = {}
         self.inputs = [{}, {}]
         self.next_input = [0, 0]
         self.next_frame = 0
@@ -66,6 +73,37 @@ def valid_id(m):
             and isinstance(m.get("build"), str) and BUILD_PATTERN.fullmatch(m["build"]))
 
 
+def choose_lead(room):
+    if room.requested_lead:
+        return room.requested_lead
+    peaks = [d["peak"] for d in room.diag.values() if d["peak"] is not None]
+    # Inputs are scheduled at emulated vsyncs; allow the remote round trip,
+    # ~30 ms jitter headroom and two more frames for scheduling.
+    estimate = math.ceil((max(peaks, default=0) + 30) / (1000 / 60)) + 2
+    if len(peaks) != 2:
+        estimate = max(LEAD, estimate)
+    return max(6, min(MAX_LEAD, estimate))
+
+
+def diagnostic(m):
+    # Client-reported diagnostic only. Never affects input ordering.
+    bounds = {"rtt": 30000, "peak": 30000, "vps": 1000, "wait": 100,
+              "queue": 256, "gap": 30000}
+    data = {}
+    for key, upper in bounds.items():
+        val = m.get(key)
+        if val is None:
+            data[key] = None
+        elif type(val) is int and 0 <= val <= upper:
+            data[key] = val
+        else:
+            return None
+    if type(m.get("running")) is not bool:
+        return None
+    data["running"] = m["running"]
+    return data
+
+
 async def handle_room(room, ws, m):
     async with room.lock:
         if room.closed:
@@ -82,8 +120,16 @@ async def handle_room(room, ws, m):
                 if room.ready[0] != room.ready[1]:
                     await end(room, "BIOS ou disco diferentes. Os dois precisam exatamente dos mesmos arquivos.")
                     return
+                room.lead = choose_lead(room)
                 room.started = True
-                await broadcast(room, {"t": "start", "lead": LEAD})
+                await broadcast(room, {"t": "start", "lead": room.lead, "mode": room.mode})
+        elif t == "diag":
+            data = diagnostic(m)
+            if data is not None:
+                room.diag[i] = data
+                for j, peer in enumerate(room.peers):
+                    if j != i:
+                        await send(peer, {"t": "diag", "player": i + 1, **data})
         elif t == "input":
             f, v = m.get("f"), m.get("v")
             if (not room.started or type(f) is not int or f != room.next_input[i]
@@ -160,6 +206,15 @@ async def socket(request):
                     await send(ws, {"t": "error", "message": "Protocolo incompatível."})
                     break
                 if t == "create":
+                    requested_lead = m.get("lead", 0)
+                    mode = m.get("mode", "strict")
+                    if mode not in ("strict", "fast"):
+                        await send(ws, {"t": "error", "message": "Modo de processamento inválido."})
+                        break
+                    if type(requested_lead) is not int or not (
+                            requested_lead == 0 or MIN_LEAD <= requested_lead <= MAX_LEAD):
+                        await send(ws, {"t": "error", "message": "Buffer inválido."})
+                        break
                     if len(rooms) >= MAX_ROOMS:
                         await send(ws, {"t": "error", "message": "Servidor cheio."})
                         break
@@ -167,7 +222,7 @@ async def socket(request):
                         code = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
                         if code not in rooms:
                             break
-                    room = rooms[code] = Room(code)
+                    room = rooms[code] = Room(code, requested_lead, mode)
                 else:
                     code = m.get("code")
                     if not isinstance(code, str) or not CODE.fullmatch(code):
@@ -180,7 +235,7 @@ async def socket(request):
                         break
                 room.peers.append(ws)
                 async with room.lock:
-                    await send(ws, {"t": "room", "code": room.code, "player": room.peers.index(ws)+1})
+                    await send(ws, {"t": "room", "code": room.code, "player": room.peers.index(ws)+1, "requestedLead": room.requested_lead, "mode": room.mode})
                     await roster(room)
             else:
                 await handle_room(room, ws, m)
@@ -201,6 +256,9 @@ async def headers(request, response):
     response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    # Avoid a stale lobby/protocol after applying a small frontend patch.
+    if request.path.endswith((".html", "elite-online.js", "elite-online.css")):
+        response.headers["Cache-Control"] = "no-store"
 
 
 def make_app(root=None):

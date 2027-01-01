@@ -65,7 +65,7 @@ set(PCSX2_WASM_EXPORTS
 	_pcsx2web_key
 	_pcsx2web_pad_input
 	_pcsx2web_pad
-	_pcsx2web_netplay_enable
+	_pcsx2web_netplay_enable_mode
 	_pcsx2web_netplay_buffer
 	_pcsx2web_netplay_push
 	_pcsx2web_netplay_consumed
