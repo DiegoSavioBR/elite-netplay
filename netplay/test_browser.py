@@ -14,11 +14,11 @@ let active=false, queue=[], consumed=0;
 const bios = new Uint8Array([1,2,3,4]);
 const disc = new File([new Uint8Array([5,6,7,8])],'test.dat');
 window.EliteOnline.bind({
-  files:()=>({disc,bios,build:'elite-v03-f68725cc-dev'}),
+  files:()=>({disc,bios,build:'elite-v04-score-dev'}),
   matches:()=>true, unlock:()=>{}, enable:()=>true,
   boot:()=>{active=true}, stop:()=>{active=false},
   state:()=>active?2:0, consumed:()=>consumed,
-  waiting:()=>queue.length===0, checkpoint:()=>({f:0,h:0}),
+  waiting:()=>queue.length===0, checkpoint:()=>({f:0,h:0}), scoreEnable:()=>{}, scoreSample:()=>((Math.floor(consumed/30)<<14)|0)>>>0,
   push:(f,v)=>{queue.push({f,v});return true}, sample:()=>Array(25).fill(0),
   selectBios:()=>{}, selectDisc:()=>{}, fileStatus:()=>'Arquivos simulados'
 });

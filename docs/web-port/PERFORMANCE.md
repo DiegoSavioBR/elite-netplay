@@ -489,3 +489,16 @@ mismatch ends the session, but absence of detected mismatch does not prove
 determinism. No performance numbers for the new core are available yet.
 Relay tests and simulated clients pass; compiling and real PS2 gameplay
 remain necessary.
+
+## Elite Netplay V0.4: optional score diagnostics
+
+The experimental room host may enable a read-only score probe for the
+locally tested Williams 2011 disc. The CPU thread reads two little-endian
+16-bit fields at most once per 30 consumed online frames and publishes a
+single atomic word (frame index and both bounded values); no extra waits,
+save states or memory scan run inside the VM. The browser polls at its
+existing 250 ms UI cadence; the relay pairs samples by the same frame and
+activation generation. This does not affect lockstep or the V0.3 MTVU modes.
+The separate offline end-of-match discovery tool compares local save states
+and exports only bounded candidate offsets/values. Synthetic tests pass;
+real performance and game compatibility are not measured yet.

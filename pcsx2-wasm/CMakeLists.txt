@@ -72,6 +72,8 @@ set(PCSX2_WASM_EXPORTS
 	_pcsx2web_netplay_waiting
 	_pcsx2web_netplay_checkpoint
 	_pcsx2web_netplay_hash
+	_pcsx2web_elite_score_enable
+	_pcsx2web_elite_score_sample
 	_pcsx2web_test_pad_state
 	_pcsx2web_frame
 	_pcsx2web_surface_size

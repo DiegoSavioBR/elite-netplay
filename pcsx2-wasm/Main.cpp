@@ -82,6 +82,7 @@
 #include "pcsx2/wasm/VU1JitFuzz.h"
 #include "pcsx2/wasm/VU1JitHooks.h"
 #include "pcsx2/Memory.h"
+#include "EliteScore.h"
 #include "NetplayQueue.h"
 
 namespace
@@ -278,6 +279,9 @@ static std::array<u8, NetplayQueue::Inputs * NetplayQueue::Ports> s_netplay_stag
 static std::atomic<u32> s_netplay_waiting{0};
 static std::atomic<u32> s_netplay_checkpoint{0};
 static std::atomic<u32> s_netplay_hash{0};
+// Opt-in score diagnostic. Published on the EE thread, read atomically by JS.
+static std::atomic<bool> s_elite_score_enabled{false};
+static std::atomic<u32> s_elite_score_sample{0};
 static_assert(NUM_PAD_INPUTS <= 32);
 
 // A button keeps the key rules above (a tap lasts at least MIN_KEY_HOLD_POLLS, mashing drops taps);
@@ -1933,6 +1937,9 @@ static void ProcessNetplayFrame()
 
 	// Lightweight divergence diagnostic, not a complete state hash. Needs gameplay testing.
 	const u32 n = s_netplay_queue.Consumed();
+	if (n % EliteScore::Interval == 0 && s_elite_score_enabled.load(std::memory_order_acquire))
+		s_elite_score_sample.store(EliteScore::Sample(eeMem ? eeMem->Main : nullptr, Ps2MemSize::ExposedRam, n),
+			std::memory_order_release);
 	if (n % 120 == 0)
 	{
 		u32 hash = 2166136261u;
@@ -2428,6 +2435,8 @@ EMSCRIPTEN_KEEPALIVE int pcsx2web_netplay_enable_mode(int parallel_vu)
 	s_netplay_queue.Reset();
 	s_netplay_waiting.store(0, std::memory_order_relaxed);
 	s_netplay_checkpoint.store(0, std::memory_order_relaxed);
+	s_elite_score_enabled.store(false, std::memory_order_relaxed);
+	s_elite_score_sample.store(0, std::memory_order_relaxed);
 	s_netplay_parallel_vu.store(parallel_vu != 0, std::memory_order_release);
 	s_netplay_enabled.store(true, std::memory_order_release);
 	return 1;
@@ -2445,6 +2454,16 @@ EMSCRIPTEN_KEEPALIVE u32 pcsx2web_netplay_consumed() { return s_netplay_queue.Co
 EMSCRIPTEN_KEEPALIVE u32 pcsx2web_netplay_waiting() { return s_netplay_waiting.load(std::memory_order_acquire); }
 EMSCRIPTEN_KEEPALIVE u32 pcsx2web_netplay_checkpoint() { return s_netplay_checkpoint.load(std::memory_order_acquire); }
 EMSCRIPTEN_KEEPALIVE u32 pcsx2web_netplay_hash() { return s_netplay_hash.load(std::memory_order_acquire); }
+
+// Only the netplay UI may opt in. No arbitrary memory accessor is exported.
+EMSCRIPTEN_KEEPALIVE void pcsx2web_elite_score_enable(int enabled)
+{
+	s_elite_score_enabled.store(false, std::memory_order_release);
+	s_elite_score_sample.store(0, std::memory_order_release);
+	if (enabled && s_netplay_enabled.load(std::memory_order_acquire))
+		s_elite_score_enabled.store(true, std::memory_order_release);
+}
+EMSCRIPTEN_KEEPALIVE u32 pcsx2web_elite_score_sample() { return s_elite_score_sample.load(std::memory_order_acquire); }
 
 EMSCRIPTEN_KEEPALIVE int pcsx2web_pad_input(const char* input_name)
 {

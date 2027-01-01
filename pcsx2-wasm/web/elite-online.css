@@ -49,3 +49,19 @@
 .elite-diagnostics div {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .elite-diagnostics p {font-size:.78rem;line-height:1.4}
 .elite-diagnostics button {font-size:.8rem}
+
+.elite-scoreboard {
+  border:1px solid #5c513a;border-radius:6px;padding:.75rem 1rem;margin:.75rem 0;
+  background:#141310;min-width:0
+}
+.elite-score-heading {font-weight:600;color:#f8cf75;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.25rem}
+.elite-score-heading span {color:#b9b1a5;font-size:.78rem;font-weight:400}
+.elite-score-match {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:.6rem;align-items:center;margin:.75rem 0;text-align:center}
+.elite-score-match > div:not(.elite-score-value) {display:flex;flex-direction:column;gap:.2rem;min-width:0;overflow-wrap:anywhere}
+.elite-score-match > div > span {font-size:.75rem;color:#c8c1b6}
+.elite-score-value {display:flex;align-items:center;gap:.4rem;font-size:2rem;font-weight:bold;line-height:1}
+.elite-score-value > strong {min-width:1.2em;text-align:center}
+.elite-score-value > span {font-size:1.25rem!important}
+.elite-score-controls {display:flex;align-items:end;gap:.5rem;flex-wrap:wrap}
+.elite-score-controls label {max-width:15rem}
+.elite-scoreboard p {font-size:.78rem}

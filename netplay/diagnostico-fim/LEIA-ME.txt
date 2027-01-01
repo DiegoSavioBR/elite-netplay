@@ -1,0 +1,28 @@
+ELITE NETPLAY - TESTE DE FIM DE PARTIDA (offline, local)
+
+Depois de testar o placar V0.4, use a mesma ferramenta REC > Save state
+do modo offline: http://localhost:8080/index.html?threads=1
+Nao misture capturas de ISOs diferentes. Salve duas partidas distintas,
+com times/placares diferentes. A e B podem terminar com empate ou vitoria.
+
+Para cada partida, renomeie os arquivos .p2s desta forma:
+A_01_menu.p2s       menu de selecao antes da partida
+A_02_jogo.p2s       primeiro tempo, bola em jogo
+A_03_pausa.p2s      menu de pausa do proprio jogo (Start)
+A_04_intervalo.p2s  tela do intervalo
+A_05_jogo.p2s       segundo tempo, bola em jogo
+A_06_final.p2s      tela de resultado depois do apito final
+A_07_final.p2s      mesma tela final, alguns segundos depois, sem sair
+A_08_menu.p2s       menu depois de sair do resultado
+
+Repita com B_01_menu.p2s, B_02_jogo.p2s e assim por diante.
+Se possivel, depois de concluir A ou B, inicie outro jogo e desista
+pelo menu. Salve essa tela como A_09_abandono.p2s ou B_09_abandono.p2s.
+Esse estado opcional serve como controle adicional de falsos positivos.
+
+Coloque os arquivos na pasta da ferramenta de diagnostico.
+Execute Analisar_Fim.bat. Se solicitar instalar numpy e zstandard,
+autorize (S) ou use as dependencias do teste anterior.
+Envie apenas diagnostico_fim.txt; mantenha .p2s, ISO e BIOS locais.
+O programa procura valores constantes nos finais e diferentes nos demais
+estados. E somente um filtro de candidatos, nao identifica o fim sozinho.

@@ -11388,9 +11388,9 @@
 					throw new Error('Carregue a BIOS e o disco local e aguarde o emulador terminar de carregar.');
 				if (cards.slots.some(Boolean)) throw new Error('Remova os dois memory cards virtuais antes de ficar pronto.');
 				const M = window.Module;
-				if (typeof M._pcsx2web_netplay_enable_mode !== "function") throw new Error('Este emulador precisa ser recompilado com o Netplay.');
+				if (typeof M._pcsx2web_netplay_enable_mode !== "function" || typeof M._pcsx2web_elite_score_sample !== "function" || typeof M._pcsx2web_elite_score_enable !== "function") throw new Error('Este emulador precisa ser recompilado com o Netplay.');
 				const bios = M.FS.readFile(BIOS_DIR + '/' + page.bios.name);
-				return { disc: disc.current.file, bios, biosName: page.bios.name, build: 'elite-v03-f68725cc-' + (BUILD_ID || 'dev') };
+				return { disc: disc.current.file, bios, biosName: page.bios.name, build: 'elite-v04-score-' + (BUILD_ID || 'dev') };
 			},
 			matches: f => canBoot() && page.vmState === STATE.WAITING && disc.current?.file === f.disc &&
 				page.bios?.name === f.biosName && !cards.slots.some(Boolean),
@@ -11404,6 +11404,8 @@
 			state: () => api?.state() ?? 0,
 			consumed: () => window.Module._pcsx2web_netplay_consumed() >>> 0,
 			waiting: () => window.Module._pcsx2web_netplay_waiting() !== 0,
+			scoreEnable: enabled => window.Module._pcsx2web_elite_score_enable(enabled ? 1 : 0),
+			scoreSample: () => window.Module._pcsx2web_elite_score_sample() >>> 0,
 			checkpoint: () => {
 				const M = window.Module;
 				const f = M._pcsx2web_netplay_checkpoint() >>> 0;

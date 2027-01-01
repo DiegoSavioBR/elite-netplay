@@ -18,10 +18,10 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 return m
     async def room(self, lead=0, mode="strict"):
         a = await self.client.ws_connect("/netplay")
-        await a.send_json({"t":"create","protocol":PROTOCOL,"lead":lead,"mode":mode})
+        await a.send_json({"t":"create","protocol":PROTOCOL,"lead":lead,"mode":mode,"name":"Diego"})
         room = await self.until(a, "room")
         b = await self.client.ws_connect("/netplay")
-        await b.send_json({"t":"join","code":room["code"],"protocol":PROTOCOL})
+        await b.send_json({"t":"join","code":room["code"],"protocol":PROTOCOL,"name":"Amigo"})
         other = await self.until(b,"room")
         self.assertEqual((room["player"],other["player"]),(1,2))
         self.assertEqual((room["mode"],other["mode"]),(mode,mode))
@@ -68,6 +68,55 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await a.send_json({"t":"hash","f":120,"h":42})
         await b.send_json({"t":"hash","f":120,"h":43})
         self.assertIn("divergência",(await self.until(a,"ended"))["message"])
+        await a.close(); await b.close()
+
+    async def test_score_matching_mismatch_and_reset(self):
+        a,b = await self.room(6, "fast")
+        await self.ready(a,b)
+        await self.until(a,"start"); await self.until(b,"start")
+        await b.send_json({"t":"score_start","home":1})  # guest cannot activate
+        await a.send_json({"t":"score_start","home":2})
+        state=await self.until(a,"score_state")
+        self.assertEqual(state["home"],2)
+        self.assertEqual(state,await self.until(b,"score_state"))
+        self.assertTrue(state["active"])
+        gen=state["generation"]
+        async def advance(start, end):
+            for f in range(start,end):
+                for ws in (a,b):
+                    await ws.send_json({"t":"input","f":f,"v":[0]*25})
+                self.assertEqual(await self.until(a,"frame"),await self.until(b,"frame"))
+        async def score(ws,f,h,v,g=gen):
+            await ws.send_json({"t":"score","generation":g,"f":f,"home":h,"away":v})
+        await advance(0,30)
+        await score(a,30,2,1)
+        await score(b,30,2,1,g=gen-1)  # stale generation ignored
+        pending=asyncio.create_task(a.receive_json())
+        done,_=await asyncio.wait([pending], timeout=0.1)
+        self.assertFalse(done)
+        await score(b,30,2,1)
+        result=await asyncio.wait_for(pending,2)
+        self.assertEqual(result,{"t":"score_result","generation":gen,"f":30,"status":"matched","home":2,"away":1})
+        self.assertEqual(result,await self.until(b,"score_result"))
+        await advance(30,60)
+        await score(a,60,2,2); await score(b,60,3,2)
+        self.assertEqual((await self.until(a,"score_result"))["status"],"different")
+        await self.until(b,"score_result")
+        await advance(60,90)
+        await score(a,90,127,127); await score(b,90,127,127)
+        self.assertEqual((await self.until(a,"score_result"))["status"],"unavailable")
+        await self.until(b,"score_result")
+        await a.send_json({"t":"score_stop"})
+        off=await self.until(a,"score_state"); await self.until(b,"score_state")
+        self.assertFalse(off["active"])
+        await a.send_json({"t":"score_start","home":1})
+        on=await self.until(a,"score_state"); await self.until(b,"score_state")
+        self.assertEqual(on["home"],1)
+        self.assertGreater(on["generation"],gen)
+        await advance(90,120)
+        await score(a,120,0,0,g=on["generation"]); await score(b,120,0,0,g=on["generation"])
+        self.assertEqual((await self.until(a,"score_result"))["home"],0)
+        await self.until(b,"score_result")
         await a.close(); await b.close()
 
     async def test_manual_buffer(self):

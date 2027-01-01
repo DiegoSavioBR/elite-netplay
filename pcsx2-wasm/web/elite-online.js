@@ -10,6 +10,38 @@
 	let requestedLead = 0, mode = "fast", pings = [], peerDiag = null, localDiag = null;
 	let metricsAt = performance.now(), metricsFrames = 0, lastTick = null;
 	let totalSamples = 0, waitingSamples = 0, maxGap = 0, renderAt = 0;
+	let names = ['Jogador 1', 'Jogador 2'], scoreActive = false, scoreGeneration = 0;
+	let scoreHome = 1, scoreFloor = 0, scoreSent = 0, scoreResultAt = 0, scoreVerified = 0;
+	let scorePending = false;
+	function scoreLabels() {
+		setText('elite-score-home-name', names[scoreHome - 1] || 'Jogador ' + scoreHome);
+		setText('elite-score-away-name', names[2 - scoreHome] || 'Jogador ' + (3 - scoreHome));
+		setText('elite-score-p1-name', 'Controle 1 — ' + (names[0] || 'Jogador 1'));
+		setText('elite-score-p2-name', 'Controle 2 — ' + (names[1] || 'Jogador 2'));
+	}
+	function clearScore(message) {
+		setText('elite-score-home', '—');
+		setText('elite-score-away', '—');
+		setText('elite-score-status', message);
+	}
+	function scoreToggle() {
+		if (player !== 1 || !started || !sawRunning || ended || scorePending) return;
+		try {
+			scorePending = true;
+			send(scoreActive ? {t:'score_stop'} : {t:'score_start', home:Number($('elite-score-side').value)});
+			setButtons();
+		} catch(e) { scorePending = false; info(e.message); setButtons(); }
+	}
+	function reportScore(now, state) {
+		if (!scoreActive || state !== 2) return;
+		const word = core.scoreSample() >>> 0, f = (word >>> 14) * 30;
+		if (f > scoreFloor && f > scoreSent && sock?.readyState === WebSocket.OPEN && sock.bufferedAmount <= 8192) {
+			scoreSent = f;
+			send({t:'score', generation:scoreGeneration, f, home:(word >>> 7) & 127, away:word & 127});
+		}
+		if (now - scoreResultAt > 3500)
+			clearScore('Aguardando leituras coincidentes dos dois jogadores.');
+	}
 	const setText = (id, value) => { const el = $(id); if (el.textContent !== value) el.textContent = value; };
 	const info = text => setText('elite-status', text);
 	const send = obj => {
@@ -38,6 +70,10 @@
 		$('elite-leave').disabled = !sock && !ended;
 		$('elite-lead-choice').disabled = !!sock || ended;
 		$('elite-mode-choice').disabled = !!sock || ended;
+		$('elite-name').disabled = !!sock || ended;
+		$('elite-score-side').disabled = player !== 1 || !started || scoreActive || scorePending || ended;
+		$('elite-score-toggle').disabled = player !== 1 || !started || !sawRunning || scorePending || ended;
+		setText('elite-score-toggle', scoreActive ? 'Desativar leitura' : 'Ativar leitura de placar');
 		setText('elite-code', room || '—');
 		setText('elite-port', player ? 'Controle ' + player : '—');
 		setText('elite-mode-active', room ? (mode === 'fast' ? 'Desempenho (experimental)' : 'Estrito') : '—');
@@ -46,6 +82,10 @@
 	function finish(reason) {
 		if (ended) return;
 		ended = true;
+		if (scoreActive) { try { core.scoreEnable(false); } catch {} }
+		scoreActive = false;
+		scorePending = false;
+		clearScore('Sala encerrada. Nenhum resultado registrado.');
 		clearInterval(timer); clearInterval(pingTimer); clearInterval(fileTimer);
 		if (started) { try { core.stop(); } catch {} }
 		if (sock) { try { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({t:'leave'})); sock.close(); } catch {} }
@@ -93,7 +133,7 @@
 			if (!started) return;
 			flush();
 			const state = core.state();
-			if (state === 2) sawRunning = true;
+			if (state === 2 && !sawRunning) { sawRunning = true; setButtons(); }
 			if (state === 4 || (sawRunning && state === 3) || (!sawRunning && performance.now() - bootTime > 120000))
 				return finish('Emulador parou ou não iniciou.');
 			const consumed = core.consumed();
@@ -116,6 +156,7 @@
 			// Do not rewrite the DOM on the 5 ms input timer or on every frame.
 			if (now - renderAt >= 250) {
 				renderAt = now;
+				reportScore(now, state);
 				setText('elite-frames', String(consumed));
 				setText('elite-sync', waiting ? 'Aguardando comandos' : sawRunning ? 'Em execução' : 'Iniciando');
 			}
@@ -131,6 +172,7 @@
 			info('Sala ' + room + '. Escolha a BIOS e o disco local; depois clique em Estou pronto.');
 		} else if (m.t === 'roster' && !started) {
 			$('elite-count').textContent = m.players + '/2 conectados · ' + m.ready + '/2 prontos';
+			if (Array.isArray(m.names)) { names = m.names.map(String); scoreLabels(); }
 		} else if (m.t === 'start') {
 			if (!ready || started || m.mode !== mode || !Number.isInteger(m.lead) || m.lead < 2 || m.lead > 24) return finish('Início inválido.');
 			lead = m.lead;
@@ -156,6 +198,32 @@
 		} else if (m.t === 'diag') {
 			if (m.player !== player) { peerDiag = m; renderDiag(); }
 			return;
+		} else if (m.t === 'score_state') {
+			if (!started || !Number.isInteger(m.generation) || m.generation <= scoreGeneration ||
+				![1,2].includes(m.home) || typeof m.active !== 'boolean' || !Number.isInteger(m.floor)) return;
+			scoreGeneration = m.generation;
+			scoreActive = m.active;
+			scoreHome = m.home;
+			scorePending = false;
+			scoreSent = scoreVerified = 0;
+			scoreFloor = Math.max(m.floor, core.consumed());
+			scoreResultAt = performance.now();
+			$('elite-score-side').value = String(scoreHome);
+			scoreLabels();
+			core.scoreEnable(scoreActive);
+			clearScore(scoreActive ? 'Aguardando primeira leitura coincidente.' : 'Leitura desativada. Nenhum resultado registrado.');
+		} else if (m.t === 'score_result') {
+			if (!scoreActive || m.generation !== scoreGeneration || !Number.isInteger(m.f) || m.f <= scoreVerified) return;
+			scoreVerified = m.f;
+			scoreResultAt = performance.now();
+			if (m.status === 'matched' && [m.home,m.away].every(v => Number.isInteger(v) && v >= 0 && v <= 99)) {
+				setText('elite-score-home', String(m.home));
+				setText('elite-score-away', String(m.away));
+				setText('elite-score-status', 'Leitura coincidente · não oficial');
+			} else {
+				clearScore(m.status === 'different' ? 'Leituras diferentes entre jogadores.' : 'Leitura indisponível.');
+			}
+			return;
 		} else if (m.t === 'error' || m.t === 'ended') {
 			finish(m.message || 'Sala encerrada.');
 		} else if (m.t === 'verified') {
@@ -175,7 +243,7 @@
 			info('Conectando…');
 			sock.onopen = () => {
 				lastActivity = performance.now();
-				send({t:action, code, protocol:3, mode:$('elite-mode-choice').value, lead:Number($('elite-lead-choice').value || 0)});
+				send({t:action, code, protocol:4, name:$('elite-name').value.trim(), mode:$('elite-mode-choice').value, lead:Number($('elite-lead-choice').value || 0)});
 				send({t:'ping', at:performance.now()});
 				// Ping runs in the same channel as inputs.
 				timer = setInterval(tick, 5);
@@ -216,7 +284,26 @@
 	};
 	if (!enabled) return;
 	$('elite-panel').hidden = false;
-	setText('elite-title', 'Elite • Netplay 1x1 — V0.3 experimental');
+	setText('elite-title', 'Elite • Netplay 1x1 — V0.4 experimental');
+	$('elite-create').insertAdjacentHTML('beforebegin', '<label>Seu apelido<input id="elite-name" maxlength="24" placeholder="Seu nome na sala" autocomplete="nickname"></label>');
+	$('elite-panel').insertAdjacentHTML('beforeend', `<section class="elite-scoreboard" aria-label="Placar experimental">
+		<div class="elite-score-heading">Placar experimental <span>Williams 2011</span></div>
+		<div class="elite-score-match">
+			<div><span>Casa</span><strong id="elite-score-home-name">Jogador 1</strong></div>
+			<div class="elite-score-value" aria-live="polite"><strong id="elite-score-home">—</strong><span>:</span><strong id="elite-score-away">—</strong></div>
+			<div><span>Visitante</span><strong id="elite-score-away-name">Jogador 2</strong></div>
+		</div>
+		<p id="elite-score-status" role="status">Leitura desativada. Ative só durante a partida.</p>
+		<div class="elite-score-controls">
+			<label>Time da casa
+				<select id="elite-score-side"><option value="1" id="elite-score-p1-name">Jogador 1</option><option value="2" id="elite-score-p2-name">Jogador 2</option></select>
+			</label>
+			<button type="button" id="elite-score-toggle">Ativar leitura de placar</button>
+		</div>
+		<p>O criador confirma quem controla a Casa e ativa ao entrar em campo, apenas na ISO Williams 2011 testada. Sem registro de estatísticas ou detecção de fim nesta versão.</p>
+	</section>`);
+	$('elite-score-side').value = '1';
+	$('elite-score-toggle').onclick = scoreToggle;
 	$('elite-create').insertAdjacentHTML('beforebegin', `<label>Buffer da nova sala
 		<select id="elite-lead-choice">
 		<option value="0">Auto (pela latência)</option>
@@ -241,7 +328,7 @@
 		<button type="button" id="elite-copy-diag">Copiar diagnóstico</button>
 		</div>`);
 	$('elite-copy-diag').onclick = async () => {
-		const reportText = 'Elite Netplay V0.3 | Sala ' + (room || '—') + ' | Buffer ' + $('elite-delay').textContent +
+		const reportText = 'Elite Netplay V0.4 | Sala ' + (room || '—') + ' | Buffer ' + $('elite-delay').textContent +
 			' | Processamento ' + $('elite-mode-active').textContent + ' | Quadro ' + $('elite-frames').textContent + '\nP1: ' + $('elite-diag-1').textContent + '\nP2: ' + $('elite-diag-2').textContent;
 		try { await navigator.clipboard.writeText(reportText); info('Diagnóstico copiado.'); }
 		catch { info(reportText); }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Experimental room/lockstep relay. It receives only controller samples and fingerprints."""
+"""Experimental room/lockstep relay. It receives controller samples, fingerprints, room nicknames and optional score readings."""
 import argparse
 import asyncio
 import json
@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
-PROTOCOL = 3
+PROTOCOL = 4
 LEAD = 10  # conservative default if no measured RTT
 MIN_LEAD = 2
 MAX_LEAD = 24
@@ -21,8 +21,8 @@ MAX_AHEAD = 32
 MAX_ROOMS = 50
 HEX = re.compile(r"^[0-9a-f]{64}$")
 CODE = re.compile(r"^[A-Z0-9]{6}$")
-BUILD = "elite-v03-f68725cc-dev"
-BUILD_PATTERN = re.compile(r"^elite-v03-f68725cc-(dev|[0-9a-f]{12})$")
+BUILD = "elite-v04-score-dev"
+BUILD_PATTERN = re.compile(r"^elite-v04-score-(dev|[0-9a-f]{12})$")
 rooms = {}
 clients = set()
 
@@ -31,6 +31,14 @@ class Room:
     def __init__(self, code, requested_lead=0, mode="strict"):
         self.code = code
         self.peers = []
+        self.names = []
+        self.score_active = False
+        self.score_generation = 0
+        self.score_home = 1
+        self.score_floor = 0
+        self.score_samples = {}
+        self.score_last = [0, 0]
+        self.score_verified = 0
         self.ready = {}
         self.requested_lead = requested_lead
         self.mode = mode
@@ -55,7 +63,7 @@ async def broadcast(room, data):
 
 
 async def roster(room):
-    await broadcast(room, {"t": "roster", "players": len(room.peers), "ready": len(room.ready)})
+    await broadcast(room, {"t": "roster", "players": len(room.peers), "ready": len(room.ready), "names": room.names})
 
 
 async def end(room, message):
@@ -102,6 +110,18 @@ def diagnostic(m):
         return None
     data["running"] = m["running"]
     return data
+
+
+def player_name(value, default):
+    if not isinstance(value, str):
+        return default
+    name = "".join(c for c in value if c.isprintable()).strip()[:24]
+    return name or default
+
+
+def valid_score_pair(home, away):
+    return (type(home) is int and type(away) is int and
+            ((0 <= home <= 99 and 0 <= away <= 99) or (home == away == 127)))
 
 
 async def handle_room(room, ws, m):
@@ -163,6 +183,53 @@ async def handle_room(room, ws, m):
             for old in list(room.hashes):
                 if old < room.next_frame - 600:
                     del room.hashes[old]
+        elif t in ("score_start", "score_stop"):
+            # Host selects the actual in-game team assignment, not pad number by assumption.
+            if i != 0 or not room.started:
+                return
+            if t == "score_start":
+                home = m.get("home")
+                if room.score_active or type(home) is not int or home not in (1, 2):
+                    return
+                room.score_home = home
+                room.score_active = True
+                room.score_floor = room.next_frame
+            else:
+                if not room.score_active:
+                    return
+                room.score_active = False
+            room.score_generation += 1
+            room.score_samples.clear()
+            room.score_last = [0, 0]
+            room.score_verified = 0
+            await broadcast(room, {"t": "score_state", "active": room.score_active,
+                                   "generation": room.score_generation, "home": room.score_home,
+                                   "floor": room.score_floor})
+        elif t == "score":
+            # Optional diagnostic only. Invalid/stale samples cannot stop gameplay.
+            f, home, away = m.get("f"), m.get("home"), m.get("away")
+            if (not room.score_active or type(m.get("generation")) is not int or
+                    m["generation"] != room.score_generation or type(f) is not int or
+                    f <= room.score_floor or f % 30 or f > room.next_frame or
+                    room.next_frame - f > 600 or f <= room.score_last[i] or
+                    not valid_score_pair(home, away)):
+                return
+            room.score_last[i] = f
+            pair = room.score_samples.setdefault(f, {})
+            pair[i] = (home, away)
+            if len(pair) == 2:
+                del room.score_samples[f]
+                if f > room.score_verified:
+                    room.score_verified = f
+                    status = "different" if pair[0] != pair[1] else "unavailable" if home == 127 else "matched"
+                    result = {"t": "score_result", "generation": room.score_generation,
+                              "f": f, "status": status}
+                    if status == "matched":
+                        result.update(home=home, away=away)
+                    await broadcast(room, result)
+            for old in list(room.score_samples):
+                if old < room.next_frame - 600:
+                    del room.score_samples[old]
         elif t == "leave":
             await end(room, "Um jogador saiu da sala.")
         else:
@@ -234,6 +301,7 @@ async def socket(request):
                         await send(ws, {"t": "error", "message": "Sala inexistente, cheia ou iniciada."})
                         break
                 room.peers.append(ws)
+                room.names.append(player_name(m.get("name"), f"Jogador {len(room.peers)}"))
                 async with room.lock:
                     await send(ws, {"t": "room", "code": room.code, "player": room.peers.index(ws)+1, "requestedLead": room.requested_lead, "mode": room.mode})
                     await roster(room)
